@@ -20,9 +20,11 @@ const workspaceIcons: Record<string, LucideIcon> = {
   "/field/snags": ListChecks,
   "/field/qa": ShieldCheck,
   "/job-packs": BookOpen,
+  "/business-compliance": ShieldCheck,
 };
 
 export function WorkspaceIcon({ href, className = "size-6" }: { href: string; className?: string }) {
   const Icon = workspaceIcons[href] ?? LayoutGrid;
   return <Icon aria-hidden="true" className={className} />;
 }
+
