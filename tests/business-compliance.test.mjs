@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {createRecord,freshWorkspace,definitions,editRecord,signRecord,signingErrors,reviseRecord,dueRecords,legacyDrafts,validSignatureImage} from "../lib/businessCompliance-core.mjs";
+import {createRecord,freshWorkspace,definitions,editRecord,signRecord,signingErrors,reviseRecord,dueRecords,legacyDrafts,validSignatureImage,prepareStandardWorkspace,fillRecordDetails,prepareJobPack,mergeStarterWorkspace} from "../lib/businessCompliance-core.mjs";
 const now=new Date(2026,11,28,12,30,0);
 const profile={businessName:"Example business",signerName:"Example signer",image:"data:image/png;base64,AA=="};
 test("generic workspace never seeds personal evidence, dates, approvals or signature",()=>{
@@ -9,18 +9,22 @@ test("generic workspace never seeds personal evidence, dates, approvals or signa
  assert.equal(w.evidence.length,0);
  assert.equal(w.profile.image,"");
  assert.equal(w.profile.signerName,"");
- assert.ok(w.records.every(r=>r.signature===null&&r.fields.status==="Draft / not adopted"&&!r.fields.adopted));
+ assert.ok(w.records.every(r=>r.signature===null&&!r.fields.adopted));
+ assert.equal(w.records.filter(r=>r.kind==="policies").length,6);
+ assert.ok(w.records.filter(r=>r.kind==="policies").every(r=>r.fields.status==="Draft / not adopted"&&r.fields.next==="2027-12-28"));
 });
 test("real event dates remain unfilled; drafting dates are suggested",()=>{
  assert.equal(createRecord("cpd","",now).fields.date,"");
  assert.equal(createRecord("incidents","",now).fields.when,"");
  assert.equal(createRecord("insurance","",now).fields.next,"");
- assert.equal(createRecord("assessments","",now).fields.date,"2026-12-28");
+ assert.equal(createRecord("assessments","",now).fields.date,"");
+ assert.equal(createRecord("completion","",now).fields.date,"");
+ assert.equal(createRecord("rams","",now).fields.date,"2026-12-28");
 });
 test("unconfirmed or incomplete signatures are blocked; record lock is enforced",()=>{
  let r=freshWorkspace(now).records[0];
  assert.throws(()=>signRecord(r,profile,"",[],true,now),/Record the reviewed policy/);
- r=editRecord(r,{fields:{...r.fields,owner:"Example signer",next:"2027-12-28"}},now);
+ r=fillRecordDetails(r,profile,now);
  assert.deepEqual(signingErrors(r,profile),[]);
  assert.throws(()=>signRecord(r,profile,"",[],false,now),/confirmation/);
  const signed=signRecord(r,profile,"Job A",["Evidence A"],true,now);
@@ -40,7 +44,7 @@ test("unconfirmed or incomplete signatures are blocked; record lock is enforced"
 });
 test("checks and actual verification are required before a completion or isolation record is signed",()=>{
  const c=createRecord("completion","Example",now);
- c.fields.title="Test job";c.fields.status="Completed";c.fields.certificate="Example ref";
+ c.fields.title="Test job";c.fields.status="Completed";c.fields.certificate="Example ref";c.fields.date="2026-12-28";
  assert.ok(signingErrors(c,profile).some(e=>e.includes("checklist")));
  c.checks=c.checks.map(x=>({...x,result:"Not applicable"}));
  assert.ok(signingErrors(c,profile).some(e=>e.includes("checklist")));
@@ -71,4 +75,48 @@ test("unsafe or oversize signature types aren't accepted",()=>{
 });
 test("all business categories are provided",()=>{
  for(const k of ["policies","rams","isolation","completion","complaints","complaintReviews","incidents","cpd","competence","instrumentChecks","reviews","insurance","assessments"]) assert.ok(definitions[k]);
+});
+
+test("prepared paperwork fills only known profile details and reviewed policy draft wording",()=>{
+ const w=prepareStandardWorkspace(freshWorkspace(now),{businessName:"Example Ltd",signerName:"Example owner",phone:"0200000000",email:"owner@example.test"},now);
+ const health=w.records.find(r=>r.fields.code==="HSP-001");
+ const complaint=w.records.find(r=>r.fields.code==="COMP-001");
+ assert.ok(health.fields.body.startsWith("1. Statement"));
+ assert.ok(health.fields.body.includes("Example owner"));
+ assert.equal(health.fields.next,"2027-12-28");
+ assert.ok(complaint.fields.body.includes("0200000000"));
+ assert.ok(complaint.fields.body.includes("owner@example.test"));
+ assert.ok(!complaint.fields.body.includes("[Business telephone]"));
+ assert.equal(health.signature,null);
+ assert.equal(health.fields.adopted,"");
+ assert.equal(w.records.length,prepareStandardWorkspace(w,{},now).records.length);
+ const changed=editRecord(health,{fields:{...health.fields,owner:"Another responsible person"}},now);
+ assert.equal(fillRecordDetails(changed,w.profile,now).fields.owner,"Another responsible person");
+});
+test("one-click job pack uses existing job metadata but leaves actual tests and checks blank",()=>{
+ const start=prepareStandardWorkspace(freshWorkspace(now),{signerName:"Owner"},now),job={id:"job-1",title:"Example job",siteAddress:"Example site",customerName:"Example customer",startDate:"2026-12-29"};
+ const w=prepareJobPack(start,job,now);
+ const rows=w.records.filter(r=>r.fields.job===job.id);
+ assert.equal(rows.length,3);
+ const r=rows.find(x=>x.kind==="rams"),c=rows.find(x=>x.kind==="completion"),i=rows.find(x=>x.kind==="isolation");
+ assert.equal(r.fields.site,job.siteAddress);
+ assert.equal(r.fields.customer,job.customerName);
+ assert.equal(r.fields.owner,"Owner");
+ assert.equal(r.fields.scope,job.title);
+ assert.equal(c.fields.date,"");
+ assert.equal(i.fields.when,"");
+ assert.ok(rows.every(x=>x.signature===null&&x.checks.every(check=>!check.result)));
+ assert.equal(prepareJobPack(w,job,now).records.length,w.records.length);
+});
+test("starter import keeps edited records and reusable signature, avoids duplicates",()=>{
+ const start=freshWorkspace(now), first=start.records[0];
+ const edited=editRecord(first,{fields:{...first.fields,body:"Reviewed custom draft"}},now);
+ const current={...start,profile:{...start.profile,image:profile.image},records:[edited,...start.records.slice(1)]};
+ const incoming=prepareStandardWorkspace(freshWorkspace(now),{businessName:"Example Ltd",signerName:"Owner",phone:"020000000",email:"example@test.invalid"},now);
+ const merged=mergeStarterWorkspace(current,incoming,now);
+ assert.equal(merged.records.length,current.records.length);
+ assert.equal(merged.records[0].fields.body,"Reviewed custom draft");
+ assert.equal(merged.profile.image,profile.image);
+ assert.equal(merged.profile.businessName,"Example Ltd");
+ assert.equal(mergeStarterWorkspace(merged,incoming,now).records.length,merged.records.length);
 });

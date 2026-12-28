@@ -5,9 +5,10 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent, type React
 import { createPortal } from "react-dom";
 import { ArrowLeft, ArrowRight, CalendarClock, CheckCircle2, ClipboardCheck, Download, FileText, LockKeyhole, PenLine, Plus, Search } from "lucide-react";
 import { useCloudIdentity } from "../../lib/cloud/useCloudIdentity";
-import { useJobsCollection } from "../../lib/cloud/coreBusinessCollections";
+import { useJobsCollection, useCustomersCollection, useBuildersCollection } from "../../lib/cloud/coreBusinessCollections";
+import { organisationStorageKey } from "../../lib/cloud/adapter";
 import { accountScope, readBusinessWorkspace, writeBusinessWorkspace } from "../../lib/businessComplianceStorage";
-import { createRecord, definitions, dueRecords, editRecord, labelFor, legacyDrafts, reviseRecord, signRecord, signingErrors, validSignatureImage, type BusinessRecord, type Evidence, type Profile, type Risk, type Snapshot, type Workspace } from "../../lib/businessCompliance-core.mjs";
+import { createRecord, definitions, dueRecords, editRecord, fillJobDetails, fillRecordDetails, labelFor, legacyDrafts, mergeStarterWorkspace, prepareJobPack, prepareStandardWorkspace, reviseRecord, signRecord, signingErrors, validSignatureImage, type BusinessRecord, type Evidence, type Profile, type Risk, type Snapshot, type Workspace } from "../../lib/businessCompliance-core.mjs";
 import { downloadEvidence, evidenceFromFile, exportWorkspace, MAX_BACKUP, parseWorkspaceBackup, readFileData } from "../../lib/businessComplianceBackup";
 
 const input="w-full min-w-0 rounded-xl border border-slate-700 bg-slate-950/70 px-3 py-2.5 text-sm text-slate-100 focus:border-cyan-400 focus:outline-none disabled:opacity-75";
@@ -36,21 +37,23 @@ export default function BusinessCompliancePage(){
   const scope=accountScope(mode,identity);
   if(!isReady)return <p className="p-6 text-slate-400">Checking secure account access…</p>;
   if(!scope)return <div className={panel}><LockKeyhole className="mb-3 size-7 text-cyan-300"/><h1 className="text-xl font-bold">Private business compliance</h1><p className="my-3 text-sm text-slate-400">Sign in with an owner or administrator account to manage your private records.</p><Link href="/cloud" className={action}>Account</Link></div>;
-  return <ComplianceWorkspace key={scope} scope={scope} localMode={mode==="local"}/>;
+  return <ComplianceWorkspace key={scope} scope={scope} localMode={mode==="local"} organisationId={identity?.organisationId} ownerAccount={identity?.role==="owner"}/>;
 }
 
-function ComplianceWorkspace({scope,localMode}:{scope:string;localMode:boolean}){
-  const jobs=useJobsCollection();
+function ComplianceWorkspace({scope,localMode,organisationId,ownerAccount}:{scope:string;localMode:boolean;organisationId?:string;ownerAccount:boolean}){
+  const jobs=useJobsCollection(), customers=useCustomersCollection(), builders=useBuildersCollection();
+  const [packJob,setPackJob]=useState("");
+  const jobDetails=(id:string)=>{
+    const j=jobs.items.find(x=>x.id===id);
+    if(!j)return undefined;
+    const customer=customers.items.find(c=>c.id===j.customerId),builder=builders.items.find(b=>b.id===j.builderId);
+    return {...j,customerName:customer?.name||builder?.companyName||""};
+  };
   const [workspace,setWorkspace]=useState<Workspace|null>(null);
   const [save,setSave]=useState<SaveStatus>("loading"),[error,setError]=useState(""),[notice,setNotice]=useState("");
   const [view,setView]=useState("overview"),[selected,setSelected]=useState(""),[filter,setFilter]=useState(""),[print,setPrint]=useState<Snapshot|null>(null);
   const [busy,setBusy]=useState(false),[confirmSign,setConfirmSign]=useState(false);
   const latest=useRef<Workspace|null>(null),revision=useRef(0),pending=useRef(false),running=useRef(false),failed=useRef(false),mounted=useRef(false);
-  useEffect(()=>{
-    mounted.current=true;let active=true;
-    readBusinessWorkspace(scope).then(value=>{if(active){latest.current=value;revision.current=value.revision;setWorkspace(value);setSave("saved");}}).catch(e=>{if(active){failed.current=true;setError(String(e));setSave("error");}});
-    return()=>{active=false;mounted.current=false;};
-  },[scope]);
   const flush=useCallback(async()=>{
     if(running.current||failed.current)return;
     running.current=true;
@@ -71,6 +74,32 @@ function ComplianceWorkspace({scope,localMode}:{scope:string;localMode:boolean})
     const next=fn(latest.current);latest.current=next;pending.current=true;setWorkspace(next);void flush();
   },[flush]);
   useEffect(()=>{
+    mounted.current=true;let active=true;
+    readBusinessWorkspace(scope).then(value=>{
+      if(!active)return;
+      const details:Partial<Profile>={};
+      if(organisationId){
+        try{
+          const raw=window.localStorage.getItem(organisationStorageKey("jr-os-ai-profile",organisationId));
+          const parsed=raw?JSON.parse(raw):null;
+          if(typeof parsed?.businessName==="string")details.businessName=parsed.businessName;
+          if(ownerAccount&&typeof parsed?.ownerName==="string")details.signerName=parsed.ownerName;
+        }catch{/* Unavailable optional settings do not prevent opening the workspace. */}
+      }
+      let next=value;
+      if(!value.starterPrepared)next=prepareStandardWorkspace(value,details);
+      else {
+        const profile={...value.profile,businessName:value.profile.businessName||details.businessName||"",signerName:value.profile.signerName||details.signerName||""};
+        next={...value,profile,records:value.records.map(r=>fillRecordDetails(r,profile))};
+      }
+      latest.current=next;revision.current=value.revision;setWorkspace(next);
+      if(value.revision===0||JSON.stringify(next)!==JSON.stringify(value)){
+        pending.current=true;void flush();
+      }else setSave("saved");
+    }).catch(e=>{if(active){failed.current=true;setError(String(e));setSave("error");}});
+    return()=>{active=false;mounted.current=false;};
+  },[scope,organisationId,ownerAccount,flush]);
+  useEffect(()=>{
     const warn=(e:BeforeUnloadEvent)=>{if(pending.current||running.current){e.preventDefault();e.returnValue="";}};
     window.addEventListener("beforeunload",warn);return()=>window.removeEventListener("beforeunload",warn);
   },[]);
@@ -80,10 +109,17 @@ function ComplianceWorkspace({scope,localMode}:{scope:string;localMode:boolean})
   const open=(r:BusinessRecord)=>{setView(r.kind);setSelected(r.id);setConfirmSign(false);setNotice("");};
   const add=(kind:string)=>{
     if(save==="error"||!latest.current)return;
-    const r=createRecord(kind,latest.current.profile.signerName);change(w=>({...w,records:[r,...w.records]}));open(r);
+    const r=fillRecordDetails(createRecord(kind,latest.current.profile.signerName),latest.current.profile);change(w=>({...w,records:[r,...w.records]}));open(r);
   };
   const update=(r:BusinessRecord,patch:Parameters<typeof editRecord>[1])=>{change(w=>({...w,records:w.records.map(x=>x.id===r.id?editRecord(x,patch):x)}));setConfirmSign(false);};
-  const updateField=(r:BusinessRecord,key:string,value:string)=>update(r,{fields:{...r.fields,[key]:value}});
+  const updateField=(r:BusinessRecord,key:string,value:string)=>{
+    if(key==="job"&&value&&latest.current){
+      if(r.fields.job&&r.fields.job!==value&&!window.confirm("Change the linked job? Review any existing job-specific text before signing."))return;
+      const j=jobDetails(value);
+      if(j){update(r,{fields:fillJobDetails(r,j,latest.current.profile).fields});return;}
+    }
+    update(r,{fields:{...r.fields,[key]:value}});
+  };
   const persistProfile=(patch:Partial<Profile>)=>change(w=>({...w,profile:{...w.profile,...patch}}));
   const signatureUpload=async(file:File)=>{
     try{
@@ -101,7 +137,7 @@ function ComplianceWorkspace({scope,localMode}:{scope:string;localMode:boolean})
       change(w=>({...w,evidence:[...attachments,...w.evidence]}));setNotice("Evidence added to your private workspace.");
     }catch(e){setNotice(String(e));}finally{if(mounted.current)setBusy(false);}
   };
-  const restore=async (file:File)=>{
+  const restore=async (file:File,starter=false)=>{
     setBusy(true);setNotice("");
     try{
       if(file.size>MAX_BACKUP)throw Error("Backup is too large.");
@@ -114,6 +150,12 @@ function ComplianceWorkspace({scope,localMode}:{scope:string;localMode:boolean})
         change(w=>({...w,records:[...rows,...w.records],evidence:[original,...w.evidence]}));setNotice("Drafts imported. The original backup is retained in Evidence; re-check records before signing.");
       }else{
         const restored=parseWorkspaceBackup(parsed);
+        if(starter){
+          if(!window.confirm("Add the prepared draft paperwork and private evidence to this workspace? Existing signed records and edited fields will be kept."))return;
+          change(w=>mergeStarterWorkspace(w,restored));
+          setSelected("");setView("overview");setNotice("Your prepared paperwork and evidence are now in the workspace. No checks have been confirmed or signed.");
+          return;
+        }
         if(!window.confirm("Replace this browser’s private workspace with this backup? Export your current records first. The active reusable signature must be set up again."))return;
         change(w=>({...restored,revision:w.revision}));setSelected("");setNotice("Backup restored. Review imported signed history and re-enrol your signature.");
       }
@@ -142,14 +184,26 @@ function ComplianceWorkspace({scope,localMode}:{scope:string;localMode:boolean})
     <p className="rounded-xl border border-slate-700 bg-slate-950/50 p-3 text-xs leading-relaxed text-slate-400"><LockKeyhole className="mr-1 inline size-4"/> {localMode?"Local mode: anyone with access to this browser profile may access these records.":"Records are scoped to your signed-in JR OS account on this browser."} Local device storage is not encrypted by JR OS or synced between devices. Keep secure backups; do not use a shared browser. Signing records is not NAPIT approval or official electrical certification.</p>
     {error?<div role="alert" className="rounded-xl border border-rose-500/50 bg-rose-950/30 p-4 text-sm text-rose-200">{error} Export a backup of your working copy before reloading. <button className={action} onClick={()=>window.location.reload()}>Reload</button></div>:null}
     {notice?<div role="status" className="rounded-xl border border-cyan-500/25 bg-cyan-500/5 p-3 text-sm text-cyan-100">{notice}</div>:null}
-    <nav aria-label="Business compliance workspace" className="flex gap-2 overflow-x-auto pb-1">{[["overview","Overview"],["assessments","NAPIT assessment"],["evidence","Documents & evidence"],["settings","Signature & backup"]].map(([id,label])=><button key={id} onClick={()=>navigate(id)} className={`${action} shrink-0 ${view===id?"border-cyan-400 bg-cyan-400/10 text-cyan-200":""}`}>{label}</button>)}</nav>
+    <nav aria-label="Business compliance workspace" className="flex gap-2 overflow-x-auto pb-1">{[["overview","My paperwork"],["policies","Health & safety / policies"],["assessments","NAPIT assessment"],["evidence","Documents & evidence"],["settings","Signature & backup"]].map(([id,label])=><button key={id} onClick={()=>navigate(id)} className={`${action} shrink-0 ${view===id?"border-cyan-400 bg-cyan-400/10 text-cyan-200":""}`}>{label}</button>)}</nav>
     {view==="overview"?<>
+      <section className="rounded-2xl border border-cyan-400/35 bg-gradient-to-br from-cyan-950/30 to-slate-900 p-4 sm:p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-xl font-bold">Your prepared business paperwork</h2><p className="mt-1 text-sm text-slate-300">Open any pre-written policy to review it. Your signature is added only when you confirm.</p></div><button className={primary} disabled={!canEdit} onClick={()=>{change(s=>prepareStandardWorkspace(s));setNotice("Standard drafts prepared. Review details and sign only when accurate.");}}><ClipboardCheck className="size-4"/>Prepare all standard forms</button></div>
+        <div className="mt-4 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">{w.records.filter(r=>r.kind==="policies").map(r=><button key={r.id} onClick={()=>open(r)} className="flex min-h-16 items-center justify-between gap-3 rounded-xl border border-slate-700 bg-slate-950/65 p-3 text-left hover:border-cyan-400"><span className="flex items-center gap-2"><FileText className="size-5 shrink-0 text-cyan-300"/><span className="text-sm font-semibold">{labelFor(r)}</span></span><Tag signed={!!r.signature}/></button>)}</div>
+        <div className="mt-3 grid gap-2 sm:grid-cols-2">{w.records.filter(r=>r.kind==="assessments"||r.kind==="reviews"||r.kind==="complaintReviews").map(r=><button key={r.id} className="flex items-center justify-between gap-3 rounded-xl border border-slate-700 bg-slate-950/60 p-3 text-left text-sm hover:border-cyan-400" onClick={()=>open(r)}><span>{labelFor(r)}</span><Tag signed={!!r.signature}/></button>)}</div>
+      </section>
+      <section className={panel}><h2 className="font-bold">Business details & original paperwork</h2><p className="mt-1 text-sm text-slate-400">Import your prepared business pack once, or set your details once and apply them to the unsigned standard forms.</p>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2"><Label title="Business name"><input className={input} value={w.profile.businessName} disabled={!canEdit} onChange={e=>persistProfile({businessName:e.target.value})}/></Label><Label title="Responsible signer / your name"><input className={input} value={w.profile.signerName} disabled={!canEdit} onChange={e=>persistProfile({signerName:e.target.value})}/></Label><Label title="Business telephone"><input className={input} value={w.profile.phone||""} disabled={!canEdit} onChange={e=>persistProfile({phone:e.target.value})}/></Label><Label title="Business email"><input className={input} type="email" value={w.profile.email||""} disabled={!canEdit} onChange={e=>persistProfile({email:e.target.value})}/></Label></div>
+        <div className="mt-3 flex flex-wrap gap-2"><button className={action} disabled={!canEdit} onClick={()=>{change(s=>prepareStandardWorkspace(s));setNotice("Business details applied to blank fields and template placeholders. Existing signed versions have not changed.");}}>Apply details to all drafts</button><button className={action} onClick={()=>navigate("settings")}><PenLine className="size-4"/>Set up signature</button></div>
+        <div className="mt-4 rounded-xl border border-dashed border-slate-600 p-3" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();const f=e.dataTransfer.files[0];if(canEdit&&f)void restore(f,true);}}><Label title="Import my prepared business paperwork (JSON)"><input className={input} type="file" accept=".json,application/json" disabled={!canEdit} onChange={e=>{const f=e.target.files?.[0];e.target.value="";if(f)void restore(f,true);}}/></Label><p className="mt-1 text-xs text-slate-400">Adds your original documents and prepared records without replacing existing signed records.</p></div>
+      </section>
+      <section className={panel}><h2 className="font-bold">Prepare a job pack</h2><p className="mt-1 text-sm text-slate-400">Select an existing JR OS job to prepare RAMS, safe isolation and completion drafts with its recorded client and site details. Verify job-specific risks and checks before signing.</p><div className="mt-3 flex flex-col gap-2 sm:flex-row"><select aria-label="Choose an existing job" className={input} value={packJob} disabled={!canEdit} onChange={e=>setPackJob(e.target.value)}><option value="">Choose an existing job</option>{jobs.items.map(j=><option key={j.id} value={j.id}>{j.title} — {j.siteAddress}</option>)}</select><button className={primary} disabled={!canEdit||!packJob} onClick={()=>{const j=jobDetails(packJob);if(j){change(s=>prepareJobPack(s,j));setNotice("Job paperwork prepared. Open the RAMS, isolation and completion sections to review it.");}}}><Plus className="size-4 shrink-0"/>Prepare job paperwork</button></div></section>
       <div className="grid gap-3 sm:grid-cols-3">{[["Draft records",w.records.filter(r=>!r.signature).length],["Signed records",w.records.filter(r=>r.signature).length],["Due in 30 days / overdue",due.length]].map(([label,count])=><div key={label} className={panel}><p className="text-sm text-slate-400">{label}</p><p className="mt-2 text-3xl font-black text-cyan-300">{count}</p></div>)}</div>
       <div className="grid gap-4 xl:grid-cols-2"><section className={panel}><div className="flex items-center justify-between"><h2 className="font-bold">Upcoming reviews & renewals</h2><CalendarClock className="size-5 text-cyan-300"/></div><div className="mt-4 space-y-2">{due.length===0?<p className="text-sm text-slate-400">No deadlines recorded within 30 days. Enter actual expiry and review dates in your records.</p>:due.map((d,i)=><button key={d.id+d.key+i} className="flex w-full items-center justify-between gap-3 rounded-xl border border-slate-800 px-3 py-2 text-left text-sm" onClick={()=>{const r=w.records.find(x=>x.id===d.id);if(r)open(r);}}><span>{d.label}<span className="block text-xs text-slate-500">{d.key==="appointment"?"Appointment":d.key==="due"?"Action due":"Review / renewal"}</span></span><span className={d.overdue?"font-semibold text-rose-300":"text-amber-200"}>{formatDate(d.date)}</span></button>)}</div></section>
       <section className={panel}><h2 className="font-bold">Existing JR OS tools</h2><div className="mt-3 space-y-2">{links.map(([title,href,desc])=><Link key={href} href={href} className="flex items-center justify-between gap-3 rounded-xl border border-slate-800 p-3 hover:border-cyan-500/50"><span className="text-sm font-semibold">{title}<span className="block text-xs font-normal text-slate-400">{desc}</span></span><ArrowRight className="size-4 shrink-0 text-cyan-300"/></Link>)}</div></section></div>
       {groups.map(group=><section key={group.title}><h2 className="mb-3 text-lg font-bold">{group.title}</h2><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{group.kinds.map(k=><button key={k} onClick={()=>navigate(k)} className={`${panel} flex min-h-28 flex-col items-start gap-2 text-left hover:border-cyan-400/50`}><ClipboardCheck className="size-6 text-cyan-300"/><span className="font-semibold">{definitions[k].title}</span><span className="text-xs text-slate-400">{w.records.filter(r=>r.kind===k).length} records</span></button>)}</div></section>)}
     </>:view==="settings"?<section className={panel}><h2 className="text-xl font-bold">Signature & private backups</h2><p className="mt-2 text-sm text-slate-400">Set your own signature once. It is only placed on a document after you review it and explicitly choose Sign & date. Existing signed copies retain their original signer and time.</p>
-      <div className="mt-4 grid gap-4 md:grid-cols-2"><Label title="Business name"><input className={input} disabled={!canEdit} value={w.profile.businessName} onChange={e=>persistProfile({businessName:e.target.value})}/></Label><Label title="Your full name"><input className={input} disabled={!canEdit} value={w.profile.signerName} onChange={e=>persistProfile({signerName:e.target.value})}/></Label></div>
+      <div className="mt-4 grid gap-4 md:grid-cols-2"><Label title="Business name"><input className={input} disabled={!canEdit} value={w.profile.businessName} onChange={e=>persistProfile({businessName:e.target.value})}/></Label><Label title="Your full name"><input className={input} disabled={!canEdit} value={w.profile.signerName} onChange={e=>persistProfile({signerName:e.target.value})}/></Label><Label title="Business telephone"><input className={input} disabled={!canEdit} value={w.profile.phone||""} onChange={e=>persistProfile({phone:e.target.value})}/></Label><Label title="Business email"><input className={input} type="email" disabled={!canEdit} value={w.profile.email||""} onChange={e=>persistProfile({email:e.target.value})}/></Label></div>
+      <button className={`${action} mt-3`} disabled={!canEdit} onClick={()=>{change(s=>prepareStandardWorkspace(s));setNotice("Business details applied to unsigned standard drafts.");}}>Apply details to drafts</button>
       <div className="mt-5 space-y-3">{w.profile.image?<div className="flex flex-wrap items-center gap-3"><img alt="Your saved signature" src={w.profile.image} className="max-h-32 max-w-full rounded-xl bg-white p-2"/><button className={action} disabled={!canEdit} onClick={()=>{if(window.confirm("Remove the reusable signature? Signed historical records are not changed."))persistProfile({image:""});}}>Remove saved signature</button></div>:<p className="text-sm text-amber-200">No reusable signature set up.</p>}
       <div className="rounded-xl border border-dashed border-slate-700 p-3" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();const f=e.dataTransfer.files[0];if(canEdit&&f)void signatureUpload(f);}}><Label title="Upload or drop a cropped signature (PNG or JPEG, up to 2 MB)"><input className={input} type="file" accept="image/png,image/jpeg" disabled={!canEdit} onChange={e=>{const f=e.target.files?.[0];e.target.value="";if(f)void signatureUpload(f);}}/></Label></div><SignaturePad disabled={!canEdit} onSave={image=>{persistProfile({image});setNotice("Signature ready for future confirmed signing.");}}/></div>
       <div className="mt-6 border-t border-slate-800 pt-5"><h3 className="font-bold">Backups and import</h3><p className="mt-2 text-sm text-slate-400">Export to a secure location. The active signature image is excluded; signed snapshots still include their signatures and private evidence. Import a prior JR Business Desk JSON backup as working drafts, or restore a JR OS compliance backup.</p><button className={`${action} my-3`} onClick={()=>exportWorkspace(latest.current??w)}><Download className="size-4"/>Export private backup</button><Label title="Import / restore a JSON backup"><input className={input} type="file" accept=".json,application/json" disabled={!canEdit} onChange={e=>{const f=e.target.files?.[0];e.target.value="";if(f)void restore(f);}}/></Label></div>

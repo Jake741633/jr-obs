@@ -48,5 +48,5 @@ export function parseWorkspaceBackup(data:unknown):Workspace{
   if(!object(data)||data.application!=="JR OS Business Compliance"||data.schema!==1||!object(data.workspace))throw Error("Choose a JR OS Business Compliance backup.");
   const w=data.workspace;
   if(w.schema!==1||!object(w.profile)||!str(w.profile.businessName)||!str(w.profile.signerName)||!Array.isArray(w.records)||!w.records.every(record)||!Array.isArray(w.evidence)||!w.evidence.every(evidence)||new Set(w.records.map(r=>r.id)).size!==w.records.length||new Set(w.evidence.map(e=>e.id)).size!==w.evidence.length)throw Error("Invalid or incompatible backup.");
-  return {schema:1,revision:0,records:w.records,evidence:w.evidence,profile:{businessName:w.profile.businessName,signerName:w.profile.signerName,image:""}};
+  return {schema:1,revision:0,starterPrepared:w.starterPrepared===true,records:w.records,evidence:w.evidence,profile:{businessName:w.profile.businessName,signerName:w.profile.signerName,phone:str(w.profile.phone)?w.profile.phone:"",email:str(w.profile.email)?w.profile.email:"",image:""}};
 }
