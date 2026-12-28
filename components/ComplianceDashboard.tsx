@@ -1,5 +1,6 @@
 "use client";
 
+import { useCloudIdentity } from "../lib/cloud/useCloudIdentity";
 import Link from "next/link";
 import { AlertTriangle, FileCheck2, History, PenLine } from "lucide-react";
 import { Card } from "./ui/Card";
@@ -8,6 +9,8 @@ import type { Job } from "../lib/models";
 import type { ComplianceCertificate } from "../lib/complianceCertificates";
 
 export function ComplianceDashboard() {
+  const { identity, mode } = useCloudIdentity();
+  const compliancePermitted = mode === "local" || identity?.role === "owner" || identity?.role === "admin";
   const certificates = useLocalStorageCollection<ComplianceCertificate>("jr-os-certificates");
   const jobs = useLocalStorageCollection<Job>("jr-os-jobs");
   if (!certificates.isReady || !jobs.isReady) return <Card>Loading compliance overview…</Card>;
@@ -32,7 +35,7 @@ export function ComplianceDashboard() {
   ];
 
   return <section className="space-y-4">
-    <div className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-wider text-cyan-400">Compliance workflow</p><h2 className="mt-1 text-2xl font-bold">Certificate centre</h2><p className="mt-1 text-sm text-slate-400">Live certificate actions calculated from jobs and compliance records.</p></div><Link href="/certificates" className="rounded-xl border border-slate-700 px-4 py-2 text-sm font-semibold hover:border-cyan-400/50">Open certificates</Link></div>
+    <div className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-wider text-cyan-400">Compliance workflow</p><h2 className="mt-1 text-2xl font-bold">Certificate centre</h2><p className="mt-1 text-sm text-slate-400">Live certificate actions calculated from jobs and compliance records.</p></div><div className="flex flex-wrap gap-2">{compliancePermitted && <Link href="/business-compliance" className="rounded-xl border border-cyan-400/30 bg-cyan-400/10 px-4 py-2 text-sm font-semibold text-cyan-200">Business compliance</Link>}<Link href="/certificates" className="rounded-xl border border-slate-700 px-4 py-2 text-sm font-semibold hover:border-cyan-400/50">Open certificates</Link></div></div>
     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{widgets.map(({ label, value, detail, icon: Icon, tone }) => <Card key={label}><div className="flex items-start justify-between"><div><p className="text-sm text-slate-400">{label}</p><p className={`mt-3 text-3xl font-black ${tone}`}>{value}</p></div><span className="rounded-xl bg-slate-800 p-2"><Icon className={`size-5 ${tone}`} /></span></div><p className="mt-3 text-xs text-slate-500">{detail}</p></Card>)}</div>
     <div className="grid gap-4 xl:grid-cols-2">
       <Card><h3 className="font-bold">Completed jobs missing certificates</h3><div className="mt-4 space-y-2">{completedMissingCertificates.slice(0, 5).map((job) => <Link key={job.id} href="/certificates" className="block rounded-xl border border-slate-800 px-3 py-2 text-sm hover:border-rose-400/40"><span className="font-medium">{job.title}</span><span className="ml-2 text-slate-500">{job.siteAddress}</span></Link>)}{completedMissingCertificates.length === 0 ? <p className="text-sm text-emerald-300">Every completed job has a linked certificate record.</p> : null}</div></Card>
@@ -40,3 +43,4 @@ export function ComplianceDashboard() {
     </div>
   </section>;
 }
+

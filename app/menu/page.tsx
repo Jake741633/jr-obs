@@ -34,7 +34,7 @@ function workspaceSectionFor(href: string): WorkspaceSectionId {
   if (href.startsWith("/field") || href === "/site-management" || href === "/planner" || href === "/team" || href === "/surveys" || href === "/job-packs") return "jobs";
   if (href === "/invoices" || href.startsWith("/payments") || href === "/finance-director" || href === "/labour-costs" || href === "/expenses" || href === "/job-finance" || href === "/starter-library" || href === "/business") return "money";
   if (href === "/materials" || href === "/stock" || href === "/purchases" || href === "/assets") return "materials";
-  if (href === "/completion-packs" || href === "/rams" || href === "/test-equipment" || href === "/certificates") return "compliance";
+  if (href === "/business-compliance" || href === "/completion-packs" || href === "/rams" || href === "/test-equipment" || href === "/certificates") return "compliance";
   if (href.startsWith("/ai")) return "ai";
   return "system";
 }
@@ -157,3 +157,4 @@ export default function MenuPage() {
     </main>
   );
 }
+

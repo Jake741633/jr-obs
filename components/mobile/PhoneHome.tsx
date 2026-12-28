@@ -1,3 +1,6 @@
+"use client";
+
+import { useCloudIdentity } from "../../lib/cloud/useCloudIdentity";
 import Link from "next/link";
 import { ArrowRight, LayoutGrid, Sparkles } from "lucide-react";
 import { WorkspaceIcon } from "./WorkspaceIcon";
@@ -12,6 +15,8 @@ const shortcuts = [
 ] as const;
 
 export function PhoneHome() {
+  const { identity, mode } = useCloudIdentity();
+  const compliancePermitted = mode === "local" || identity?.role === "owner" || identity?.role === "admin";
   return <section aria-labelledby="phone-home-title" className="space-y-5">
     <header className="flex items-center justify-between gap-3 px-1 pt-1">
       <div className="min-w-0">
@@ -29,6 +34,8 @@ export function PhoneHome() {
       </Link>)}
     </nav>
 
+    {compliancePermitted && <Link href="/business-compliance" className="flex min-h-20 items-center gap-3 rounded-3xl border border-cyan-500/25 bg-slate-900 px-4 py-3"><span className="grid size-12 shrink-0 place-items-center rounded-2xl bg-cyan-400/15 text-cyan-300"><WorkspaceIcon href="/business-compliance" className="size-7" /></span><span className="min-w-0 flex-1"><span className="block font-bold text-cyan-100">Business compliance</span><span className="block text-xs text-slate-400">Policies, NAPIT preparation & signed records</span></span><ArrowRight className="size-5 shrink-0 text-cyan-300" /></Link>}
+
     <Link href="/ai/assistant" className="flex min-h-20 items-center gap-3 rounded-3xl border border-cyan-500/25 bg-gradient-to-r from-cyan-500/10 to-slate-900 px-4 py-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-400">
       <span className="grid size-12 shrink-0 place-items-center rounded-2xl bg-cyan-400 text-slate-950"><Sparkles aria-hidden="true" className="size-7" /></span>
       <span className="min-w-0 flex-1"><span className="block font-bold text-cyan-100">Ask JR AI</span><span className="mt-0.5 block text-xs leading-5 text-slate-400">What needs your attention today?</span></span>
@@ -41,3 +48,4 @@ export function PhoneHome() {
     </Link>
   </section>;
 }
+
